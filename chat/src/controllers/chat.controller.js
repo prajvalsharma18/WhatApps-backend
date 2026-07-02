@@ -1,8 +1,18 @@
 const TryCatch = require('../utils/TryCatch');
 const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
-const axios = require('axios');
+const User = require('../models/user.model');
 const { getRecieverSocketId, io } = require('../config/socket');
+
+const getUserById = async (userId) => {
+    const user = await User.findById(userId).select('name email');
+
+    if (!user) {
+        return { _id: userId, name: 'Unknown User' };
+    }
+
+    return user;
+};
 
 const createNewChat = TryCatch(async (req, res) => {
     const userId = req.user?.userId;
@@ -44,6 +54,16 @@ const getAllChats = TryCatch(async (req, res) => {
 
     const chats = await Chat.find({ users: userId }).sort({ updatedAt: -1 });
 
+    const otherUserIds = chats.map((chat) =>
+        chat.users.find((id) => id.toString() !== userId.toString())
+    );
+
+    const users = await User.find({ _id: { $in: otherUserIds } }).select(
+        'name email'
+    );
+
+    const userMap = new Map(users.map((user) => [user._id.toString(), user]));
+
     const chatWithUserData = await Promise.all(
         chats.map(async (chat) => {
             const otherUserId = chat.users.find(
@@ -56,31 +76,18 @@ const getAllChats = TryCatch(async (req, res) => {
                 seen: false,
             });
 
-            try {
-                const { data } = await axios.get(
-                    `${process.env.USER_SERVICE}/api/v1/user/${otherUserId}`
-                );
+            const otherUser =
+                userMap.get(otherUserId.toString()) ||
+                (await getUserById(otherUserId));
 
-                return {
-                    user: data.user,
-                    chat: {
-                        ...chat.toObject(),
-                        latestMessage: chat.latestMessage || null,
-                        unseenCount,
-                    },
-                };
-            } catch (err) {
-                console.error('Error fetching user data:', err);
-
-                return {
-                    user: { _id: otherUserId, name: 'Unknown User' },
-                    chat: {
-                        ...chat.toObject(),
-                        latestMessage: chat.latestMessage || null,
-                        unseenCount,
-                    },
-                };
-            }
+            return {
+                user: otherUser,
+                chat: {
+                    ...chat.toObject(),
+                    latestMessage: chat.latestMessage || null,
+                    unseenCount,
+                },
+            };
         })
     );
 
@@ -170,21 +177,17 @@ const sendMessage = TryCatch(async (req, res) => {
         { new: true }
     );
 
-    // emit to chat room
     io.to(chatId).emit('newMessage', savedMessage);
 
-    // emit directly to receiver sirf tab jab wo chat room mein nahi hai
     if (receiverSocketId && !isReceiverInChatRoom) {
         io.to(receiverSocketId).emit('newMessage', savedMessage);
     }
 
-    // emit to sender
     const senderSocketId = getRecieverSocketId(userId.toString());
     if (senderSocketId) {
         io.to(senderSocketId).emit('newMessage', savedMessage);
     }
 
-    // emit seen instantly to sender
     if (isReceiverInChatRoom && senderSocketId) {
         io.to(senderSocketId).emit('messageSeen', {
             chatId,
@@ -252,35 +255,23 @@ const getMessagesByChat = TryCatch(async (req, res) => {
     );
 
     const messages = await Message.find({ chatId }).sort({ createdAt: 1 });
+    const otherUser = await getUserById(otherUserId);
 
-    try {
-        const { data } = await axios.get(
-            `${process.env.USER_SERVICE}/api/v1/user/${otherUserId}`
-        );
-
-        if (messagesToMarkSeen.length > 0) {
-            const otherUserSocketId = getRecieverSocketId(otherUserId.toString());
-            if (otherUserSocketId) {
-                io.to(otherUserSocketId).emit('messagesSeen', {
-                    chatId,
-                    seenBy: userId,
-                    messageIds: messagesToMarkSeen.map((msg) => msg._id),
-                });
-            }
+    if (messagesToMarkSeen.length > 0) {
+        const otherUserSocketId = getRecieverSocketId(otherUserId.toString());
+        if (otherUserSocketId) {
+            io.to(otherUserSocketId).emit('messagesSeen', {
+                chatId,
+                seenBy: userId,
+                messageIds: messagesToMarkSeen.map((msg) => msg._id),
+            });
         }
-
-        return res.json({
-            messages,
-            user: data,
-        });
-    } catch (err) {
-        console.log(err);
-
-        return res.json({
-            messages,
-            user: { _id: otherUserId, name: 'Unknown User' },
-        });
     }
+
+    return res.json({
+        messages,
+        user: otherUser,
+    });
 });
 
 module.exports = {

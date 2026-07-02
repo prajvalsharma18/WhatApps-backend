@@ -8,6 +8,13 @@ const {publishToQueue} = require("../config/rabbitmq");
 const loginUser = TryCatch(async (req , res) =>{
     const {email} = req.body;
 
+    if(!email){
+        res.status(400).json({
+            message : "Email is required."
+        });
+        return;
+    }
+
     const rateLimitKey = `otp:ratelimit:${email}`;
 
     const rateLimit = await redisClient.get(rateLimitKey);
@@ -32,11 +39,24 @@ const loginUser = TryCatch(async (req , res) =>{
 
     const message = {
         to : email,
-        subject : "Your otp code",
+        subject : "Your WhatApps login code",
+        otp,
         body : `Your otp code is ${otp}. It will expire in 5 minutes.`
-    }
+    };
 
-    await publishToQueue("send-otp", message);
+    try {
+        await publishToQueue("send-otp", message);
+    } catch (err) {
+        await redisClient.del(otpKey);
+        await redisClient.del(rateLimitKey);
+
+        console.error("Failed to queue OTP email:", err.message);
+
+        res.status(503).json({
+            message : "Failed to send OTP. Please try again in a moment."
+        });
+        return;
+    }
 
     res.status(200).json({
         message : "OTP sent to your email address."
@@ -129,6 +149,14 @@ const getAllUsers = TryCatch(async(req , res) =>{
 //getting a user
 const getAUser = TryCatch(async(req , res) =>{
     const user = await User.findById(req.params.id);
+
+    if(!user){
+        res.status(404).json({
+            message : "User not found."
+        });
+        return;
+    }
+
     res.json({user});
 });
 

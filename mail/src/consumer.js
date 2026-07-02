@@ -1,11 +1,12 @@
+require('dotenv').config();
+
 const amqplib = require('amqplib');
 const nodemailer = require('nodemailer');
-require('dotenv').config();
 
 const transporter = nodemailer.createTransport({
     host: process.env.EMAIL_HOST,
-    port: process.env.EMAIL_PORT,
-    secure : true,
+    port: Number(process.env.EMAIL_PORT) || 465,
+    secure: true,
     auth: {
         user: process.env.EMAIL_USER,
         pass: process.env.EMAIL_PASSWORD
@@ -17,27 +18,34 @@ const startSendOtpConsumer = async () => {
         const connection = await amqplib.connect({
             protocol: 'amqp',
             hostname: process.env.RABBITMQ_HOST,
-            port: process.env.RABBITMQ_PORT,
+            port: Number(process.env.RABBITMQ_PORT) || 5672,
             username: process.env.RABBITMQ_USER,
-            password: process.env.RABBITMQ_PASSWORD
+            password: process.env.RABBITMQ_PASSWORD,
+            heartbeat: 30,
         });
 
         const channel = await connection.createChannel();
         const queueName = 'send-otp';
 
         await channel.assertQueue(queueName, { durable: true });
+        channel.prefetch(1);
 
         console.log('Mail service is ready to consume messages');
 
         channel.consume(queueName, async (msg) => {
-            if (msg) {
-                try {
-                    const { to, subject, body } = JSON.parse(msg.content.toString());
+            if (!msg) {
+                return;
+            }
 
-                    await transporter.sendMail({
-                        from: `"WhatApps" <${process.env.EMAIL_USER}>`,                        to,
-                        subject : "Your WhatApps login-code is :- ",
-                        html: `
+            try {
+                const { to, subject, otp, body } = JSON.parse(msg.content.toString());
+                const otpCode = otp || body;
+
+                await transporter.sendMail({
+                    from: `"WhatApps" <${process.env.EMAIL_USER}>`,
+                    to,
+                    subject: subject || "Your WhatApps login code",
+                    html: `
                     <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 520px; margin: 0 auto; background: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 24px rgba(0,0,0,0.10);">
     
                    <!-- Header -->
@@ -56,7 +64,7 @@ const startSendOtpConsumer = async () => {
         <!-- OTP Box -->
         <div style="background: #f3f4f6; border: 2px dashed #d1d5db; border-radius: 12px; padding: 28px; text-align: center; margin-bottom: 32px;">
             <p style="color: #6b7280; font-size: 8px; text-transform: uppercase; letter-spacing: 2px; margin: 0 0 12px 0;">Your OTP Code</p>
-            <span style="font-size: 18px; font-weight: 800; letter-spacing: 16px; color: #cde15a;">${body}</span>
+            <span style="font-size: 32px; font-weight: 800; letter-spacing: 16px; color: #111827;">${otpCode}</span>
         </div>
 
         <div style="background: #fef3c7; border-left: 4px solid #f59e0b; border-radius: 4px; padding: 12px 16px; margin-bottom: 24px;">
@@ -73,20 +81,20 @@ const startSendOtpConsumer = async () => {
 
                 </div>
                     `
-                    });
+                });
 
-                    console.log(`OTP email sent to ${to}`);
-                    channel.ack(msg); 
+                console.log(`OTP email sent to ${to}`);
+                channel.ack(msg);
 
-                } catch (err) {
-                    console.log('Failed to send OTP email', err);
-                    channel.nack(msg); 
-                }
+            } catch (err) {
+                console.error('Failed to send OTP email', err.message);
+                channel.nack(msg, false, true);
             }
         });
 
     } catch (err) {
-        console.log('Failed to start RabbitMQ consumer', err);
+        console.error('Failed to start RabbitMQ consumer', err.message);
+        process.exit(1);
     }
 };
 

@@ -1,7 +1,7 @@
-const express = require('express');
-const {startSendOtpConsumer} = require('./consumer');
-
 require('dotenv').config();
+
+const express = require('express');
+const { startSendOtpConsumer } = require('./consumer');
 
 const app = express();
 
